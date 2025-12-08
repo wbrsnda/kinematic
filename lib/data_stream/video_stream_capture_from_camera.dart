@@ -170,6 +170,7 @@ class VideoStreamCaptureFromCamera extends VideoStreamCapture{
     if (_videoElement != null &&
         _videoElement!.readyState >= 2 &&  // 2 = HAVE_CURRENT_DATA
         _videoElement!.videoWidth > 0 && _videoElement!.videoHeight > 0) {
+          _context!.imageSmoothingEnabled = false;
           _context!.drawImage(_videoElement!, 0, 0);  
          
       // Get image data from hidden canvas

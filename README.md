@@ -21,3 +21,11 @@ flutter pub get
 ```bash
 flutter run -d chrome
 ```
+
+## 打包项目
+
+```bash
+flutter -clean
+flutter pub get
+flutter build web
+```

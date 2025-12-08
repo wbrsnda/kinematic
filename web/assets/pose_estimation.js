@@ -3,8 +3,8 @@ import * as mpTasks from '/assets/mediapipe/vision_bundle.mjs';
 // 配置参数
 const CONFIG = {
   ROI: {
-  LEFT: { left: 0.00, top: 0, right: 0.00, bottom: 0, color: '#FF0000' },
-  RIGHT: { left: 0.00, top: 0, right: 0.00, bottom: 0, color: '#0000FF' }
+  LEFT: { left: 0.00, top: 0, right: 0.00, bottom: 1, color: '#FF0000' },
+  RIGHT: { left: 0.00, top: 0, right: 0.00, bottom: 1, color: '#0000FF' }
  },
   MODEL: 'lite', // 统一使用Lite模型
   TRACKING: {
@@ -38,31 +38,41 @@ const state = {
     pose: null, 
     baseline: 0,
     jumps: 0, 
+    lastJumpAnkle: { x: null, y: null },
     isLocked: false,
     lockProgress: 0, 
     hasPerson: false, 
     isPrepared: false, 
-    isJumping: false , 
     userId: null, 
     username:null, 
     jwtToken: null,
-    justLanded: false,
+    jumpState: 'ON_GROUND',
     wasPresent: false,
+    isGoingUp: false, 
+    last: { y: 0, time: 0 }, 
+    peak: { y: null, time: 0 }, 
+    trough: { y: null, time: 0 },
+    lastJumpTime: 0,
   },
   right: { 
     pose: null, 
     baseline: 0, 
     jumps: 0, 
+    lastJumpAnkle: { x: null, y: null },
     isLocked: false, 
     lockProgress: 0, 
     hasPerson: false, 
     isPrepared: false, 
-    isJumping: false, 
     userId: null, 
     username:null , 
     jwtToken: null,
-    justLanded: false,
+    jumpState: 'ON_GROUND',
     wasPresent: false,
+    isGoingUp: false, 
+    last: { y: 0, time: 0 }, 
+    peak: { y: null, time: 0 }, 
+    trough: { y: null, time: 0 },
+    lastJumpTime: 0,
   },
   phase: 'registration',     // 当前游戏阶段：registration, playing, ended
   phaseStartTime: 0,         // 阶段开始时间戳
@@ -82,10 +92,6 @@ let poseRight = null;
 let offLeft = null, offRight = null;
 let offCtxL = null, offCtxR = null;
 let lastTimestamp = 0;
-
-let ORIGINAL_ROI = null;      // 保存进入 playing 前的原始 ROI（按比例）
-state.roiLocked = false;      // true 表示 playing 阶段保护 top/bottom 不被外部覆盖
-state.pendingROI = null;      // 在 locked 时缓存外部更新，ended 时应用
 
 function deepCopy(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -107,86 +113,57 @@ function recreateOffscreenCanvases() {
   offCtxR = offRight.getContext('2d');
 }
 
-function applyFullHeightROI() {
-  // 第一次进入 playing 时保存原始值
-  if (!ORIGINAL_ROI) ORIGINAL_ROI = deepCopy(CONFIG.ROI);
-
-  // 设置上下占满
-  CONFIG.ROI.LEFT.top    = 0;
-  CONFIG.ROI.LEFT.bottom = 1;
-  CONFIG.ROI.RIGHT.top   = 0;
-  CONFIG.ROI.RIGHT.bottom= 1;
-
-  // 重建离屏 canvas 以匹配新 ROI
-  recreateOffscreenCanvases();
-
-  // 上锁：在 playing 期间保护 top/bottom 不被外部覆盖
-  state.roiLocked = true;
-
-  console.log('[ROI] applyFullHeightROI -> 全高，已上锁');
-}
-
 function setAuthToken(token) {
   API.JWT_TOKEN = token || null;
 }
 window.setAuthToken = setAuthToken;
 
+
 function updateGameConfig(jsonStringConfig) {
-  console.log('⚙️ 收到外部配置原始字符串：', jsonStringConfig);
-  try {
-    const externalConfig = JSON.parse(jsonStringConfig); // 解析 JSON 字符串
+ console.log('⚙️ 收到外部配置原始字符串：', jsonStringConfig);
+ try {
+  const externalConfig = JSON.parse(jsonStringConfig); // 解析 JSON 字符串
 
-    CONFIG.GAME.PLAYER_ANIMATION_DURATION = externalConfig.playerAnimationDuration ?? CONFIG.GAME.PLAYER_ANIMATION_DURATION;
-    CONFIG.GAME.GAME_ANIMATION_DURATION   = externalConfig.gameAnimationDuration   ?? CONFIG.GAME.GAME_ANIMATION_DURATION;
-    CONFIG.GAME.PLAY_DURATION             = externalConfig.gameplayDuration        ?? CONFIG.GAME.PLAY_DURATION;
-    CONFIG.GAME.BUFFER_DURATION           = externalConfig.bufferDuration          ?? CONFIG.GAME.BUFFER_DURATION;
-    CONFIG.GAME.SETTLEMENT_COUNTDOWN      = externalConfig.settlementCountdown     ?? CONFIG.GAME.SETTLEMENT_COUNTDOWN;
+  CONFIG.GAME.PLAYER_ANIMATION_DURATION = externalConfig.playerAnimationDuration ?? CONFIG.GAME.PLAYER_ANIMATION_DURATION;
+  CONFIG.GAME.GAME_ANIMATION_DURATION  = externalConfig.gameAnimationDuration  ?? CONFIG.GAME.GAME_ANIMATION_DURATION;
+  CONFIG.GAME.PLAY_DURATION       = externalConfig.gameplayDuration    ?? CONFIG.GAME.PLAY_DURATION;
+  CONFIG.GAME.BUFFER_DURATION      = externalConfig.bufferDuration     ?? CONFIG.GAME.BUFFER_DURATION;
+  CONFIG.GAME.SETTLEMENT_COUNTDOWN   = externalConfig.settlementCountdown   ?? CONFIG.GAME.SETTLEMENT_COUNTDOWN;
 
-    if (externalConfig.roi1 || externalConfig.roi2) {
-      const applyROI = (src, dst) => {
-        if (!src) return;
-        // 始终允许水平/颜色调整（left/right/color）
-        if (typeof src.left === 'number')  dst.left = src.left;
-        if (typeof src.right === 'number') dst.right = src.right;
-        if (typeof src.color === 'string') dst.color = src.color;
+  if (externalConfig.roi1 || externalConfig.roi2) {
+      // MODIFIED: 极简的 applyROI，只接受 left, right, color
+   const applyROI = (src, dst) => {
+    if (!src) return;
+    // 始终允许水平/颜色调整
+    if (typeof src.left === 'number') dst.left = src.left;
+    if (typeof src.right === 'number') dst.right = src.right;
+    if (typeof src.color === 'string') dst.color = src.color;
+        // top 和 bottom 永远被忽略
+   };
 
-        // top/bottom 只有在未锁定时才应用
-        if (!state.roiLocked) {
-          if (typeof src.top === 'number')    dst.top = src.top;
-          if (typeof src.bottom === 'number') dst.bottom = src.bottom;
-        } else {
-          // playing 期间：将外部 roi 缓存为 pending（用于 ended 后应用）
-          state.pendingROI = state.pendingROI || {};
-          // 以 roi1/roi2 键保存（与原外部命名一致，便于 later 合并）
-          if (src === externalConfig.roi1) state.pendingROI.roi1 = deepCopy(src);
-          if (src === externalConfig.roi2) state.pendingROI.roi2 = deepCopy(src);
-        }
-      };
+   applyROI(externalConfig.roi1, CONFIG.ROI.LEFT);
+   applyROI(externalConfig.roi2, CONFIG.ROI.RIGHT);
 
-      applyROI(externalConfig.roi1, CONFIG.ROI.LEFT);
-      applyROI(externalConfig.roi2, CONFIG.ROI.RIGHT);
+      // 只要更新了（左右）值，就重建离屏 canvas
+   recreateOffscreenCanvases();
+  }
 
-      // 如果我们刚刚更新了 CONFIG.ROI（并且未锁定），需要重建离屏 canvas
-      if (!state.roiLocked) recreateOffscreenCanvases();
-    }
+    // REMOVED: 删除了所有 'if (!state.roiLocked)' 和 'ORIGINAL_ROI' 的逻辑
 
-    // 如果当前没有上锁，外部配置变更应更新 ORIGINAL_ROI（保持同步，方案B）
-    if (!state.roiLocked) {
-      ORIGINAL_ROI = deepCopy(CONFIG.ROI);
-    }
+  if (typeof externalConfig.addRecordUrl === 'string') {
+   API.ADD_RECORD = externalConfig.addRecordUrl;
+  }
+  if (typeof externalConfig.jwtToken === 'string') {
+   API.JWT_TOKEN = externalConfig.jwtToken;
+  }
 
-    if (typeof externalConfig.addRecordUrl === 'string') {
-      API.ADD_RECORD = externalConfig.addRecordUrl;
-    }
-    if (typeof externalConfig.jwtToken === 'string') {
-      API.JWT_TOKEN = externalConfig.jwtToken;
-    }
-
-    console.log('⚙️ CONFIG 更新后：', CONFIG);
-   } catch (e) {
-    console.error('❌ 解析外部配置失败：', e, '接收到的字符串：', jsonStringConfig);
-   }
+  console.log('⚙️ CONFIG 更新后：', CONFIG);
+ } catch (e) {
+  console.error('❌ 解析外部配置失败：', e, '接收到的字符串：', jsonStringConfig);
+ }
 }
+
+
 window.updateGameConfig = updateGameConfig; // This makes it globally accessible
 
 // 初始化
@@ -209,9 +186,6 @@ window.initPoseEstimator = async function (videoElement, canvasElement) {
       // 在 canvas.width/height 设置完后（video.readyState >=2 or loadeddata 回调内）
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
-
-      // 保存原始 ROI（按比例）—— 方案B 的关键
-      if (!ORIGINAL_ROI) ORIGINAL_ROI = deepCopy(CONFIG.ROI);
 
       // 根据 CONFIG.ROI 创建离屏 canvas（使用统一函数）
       recreateOffscreenCanvases();
@@ -287,7 +261,6 @@ async function processROI(side, offCanvas, offCtx, roi, timestamp) {
   const height = canvas.height * (roi.bottom - roi.top);
 
     if (width <= 0 || height <= 0) {
-    console.warn(`无效的ROI区域（${side}）： width=${width}, height=${height}`);
     return;
   }
 
@@ -349,45 +322,147 @@ function updateState(side, landmarks, offsetX, offsetY) {
   }
 }
 
-
-
-function initBaseline(st) {
-  const keyPoints = [11, 12, 23, 24];
-  st.baseline = keyPoints.reduce((s, i) => s + st.pose[i].y, 0) / keyPoints.length;
-}
-
-function detectJump(st) {
-  const currentY = getBodyCenter(st.pose);
-  const threshold = getBodyHeight(st.pose) * 0.07;
-
-  st.justLanded = false;
-
-  if (!st.isJumping && (st.baseline - currentY) > threshold) {
-    st.isJumping = true;
-  }
-  else if (st.isJumping && (st.baseline - currentY) < threshold * 0.7) {
-    st.isJumping = false;
-    st.jumps++;
-    st.justLanded = true; 
-
-    if (st.justLanded) {
-      const landingAlpha = 0.25;
-      st.baseline = st.baseline * (1 - landingAlpha) + currentY * landingAlpha;
-    } 
-    else if (!st.isJumping) {
-      const standingAlpha = 0.005; 
-      st.baseline = st.baseline * (1 - standingAlpha) + currentY * standingAlpha;
-    }
-  }
-}
-
-// 工具函数
 function getBodyCenter(landmarks) {
-  return (landmarks[11].y + landmarks[12].y + landmarks[23].y + landmarks[24].y) / 4;
+  // 只使用臀部 (23, 24) 作为重心
+  return (landmarks[23].y + landmarks[24].y) / 2;
 }
 
 function getBodyHeight(landmarks) {
-  return Math.abs(landmarks[11].y - landmarks[23].y);
+  // 使用肩膀(11, 12)和臀部(23, 24)的y值来估算身体高度
+  // (与 isBigEnough 的逻辑保持一致)
+  const yTop = Math.min(landmarks[11].y, landmarks[12].y);
+  const yBot = Math.max(landmarks[23].y, landmarks[24].y);
+  return Math.abs(yBot - yTop);
+}
+
+/**
+ * 初始化基于速度的跳跃检测状态
+ * @param {object} st - state.left 或 state.right
+ * @param {string} side - 'left' 或 'right'
+ */
+function initBaseline(st, side) {
+  if (!st.pose) {
+     console.warn(`[${side}] initBaseline 失败: 缺少 pose 数据。`);
+     return;
+  }
+  const now = performance.now();
+  st.last.y = getBodyCenter(st.pose);
+  st.last.time = now;
+  st.isGoingUp = false; 
+  st.peak.y = null;
+  st.trough.y = null;
+  st.lastJumpTime = 0; 
+  console.log(`[${side}] Jump detection (velocity-based) initialized.`);
+}
+
+/**
+ * 基于身体重心速度和波峰波谷检测跳跃
+ * @param {object} st - state.left 或 state.right
+ * @param {string} side - 'left' 或 'right'
+ */
+function detectJump(st, side) {
+  if (!st.pose) {
+     return;
+  }
+
+  const now = performance.now();
+  const currentY = getBodyCenter(st.pose);
+  
+  const deltaTime = (now - st.last.time) || 1; 
+  const velocity = (st.last.y - currentY) / deltaTime; // Y值越小越靠上，(last.y - currentY) > 0 表示上升
+  
+  // --- 1. 阈值定义 ---
+  const velocityThreshold = 0.0001; // 速度阈值，用于判断转向
+  
+  const bodyHeight = getBodyHeight(st.pose);
+  if (bodyHeight <= 0) {
+      // 无法计算身体高度（例如关键点缺失），跳过此帧
+      st.last.y = currentY;
+      st.last.time = now;
+      return;
+  }
+
+  const jumpHeightThreshold = bodyHeight * 0.03; // 最小跳跃高度阈值 (基于身体高度的%)
+  
+  // [修复2] 名字改为 Debounce (防抖)，这更符合其真实意图
+  // 用于防止一次跳跃被（因抖动）计为两次，而不是限制最大速度
+  const MIN_JUMP_DEBOUNCE_MS = 200; 
+
+  // --- 2. 状态机逻辑 ---
+  
+  if (st.isGoingUp) {
+    // === 状态：正在上升 ===
+    // 速度反向（变为下降），此时为“波峰”
+    if (velocity < -velocityThreshold) {
+      st.isGoingUp = false; // 转向
+      st.peak.y = st.last.y;  // 记录波峰 (最高点)
+      st.peak.time = st.last.time;
+      st.trough.y = null; // 波峰已找到，清除旧的波谷
+    }
+  } else {
+    // === 状态：正在下降或静止 ===
+    
+    // 2a. 检查是否再次起跳（速度反向变为上升），此时为“波谷”
+    if (velocity > velocityThreshold) {
+      st.isGoingUp = true; // 转向
+      st.trough.y = st.last.y;
+      st.trough.time = st.last.time;
+
+      // 如果在这次起跳前，我们已经有了一个“波峰”
+      if (st.peak.y) {
+        const jumpHeight = st.trough.y - st.peak.y; // (troughY > peakY)
+        
+        // (A) 检查幅度
+        if (jumpHeight > jumpHeightThreshold) {
+          const jumpDuration = st.trough.time - st.lastJumpTime; // 距离上一次 *计数* 的间隔
+
+          // (B) [修复2] 检查防抖 (移除 MAX_JUMP_DURATION_MS)
+          if (st.lastJumpTime === 0 || jumpDuration > MIN_JUMP_DEBOUNCE_MS) {
+            
+            // st.jumps++; // 计数!
+            _recordJump(st, side);
+            console.log(`[${side}] Jump counted (Rise)! Total: ${st.jumps}`);
+            
+            // [修复2] 只有在成功计数后，才重置“最后一次跳跃时间”
+            st.lastJumpTime = st.trough.time; 
+          }
+        }
+      }
+      st.peak.y = null; // 无论是否计数，波峰已被使用，清除
+    }
+  }
+
+  // --- 3. [修复1] “刷出”最后一个跳跃的逻辑 ---
+  // 检查是否：(A)我们处于下降/静止状态 (B)已记录过波峰 (C)尚未记录波谷 (D)速度已归零
+  if (!st.isGoingUp && st.peak.y && !st.trough.y) {
+    
+    // 速度接近0，意味着落地站稳，而不是再次起跳
+    if (Math.abs(velocity) < (velocityThreshold / 10)) {
+        
+        // 判定这就是“波谷”
+        st.trough.y = st.last.y;
+        st.trough.time = st.last.time;
+
+        // --- 手动运行一次计数检查（逻辑同上） ---
+        const jumpHeight = st.trough.y - st.peak.y;
+        if (jumpHeight > jumpHeightThreshold) {
+          const jumpDuration = st.trough.time - st.lastJumpTime;
+          if (st.lastJumpTime === 0 || jumpDuration > MIN_JUMP_DEBOUNCE_MS) {
+            
+            // st.jumps++; // 计数!
+            _recordJump(st, side);
+            console.log(`[${side}] Jump counted (Stop)! Total: ${st.jumps}`);
+            
+            st.lastJumpTime = st.trough.time;
+          }
+        }
+        st.peak.y = null; // 波峰已被使用，清除
+    }
+  }
+
+  // 更新上一帧的状态
+  st.last.y = currentY;
+  st.last.time = now;
 }
 
 function handleError(e) {
@@ -451,7 +526,7 @@ function registrationPhase() {
     // 检测举手动作
     const [lWrist, rWrist] = [st.pose[15], st.pose[16]];
     const [lShoulder, rShoulder] = [st.pose[11], st.pose[12]];
-    const isHandRaised = (lShoulder.y - lWrist.y > 0.15) || (rShoulder.y - rWrist.y > 0.15);
+    const isHandRaised = rShoulder.y - rWrist.y > 0.15 ;
 
     if (isHandRaised) {
       st.isPrepared = true; // 标记为正在准备
@@ -461,7 +536,7 @@ function registrationPhase() {
       // 规则2：检查是否持续举手3秒
       if (timestamp - st.prepareStartTime >= CONFIG.GAME.PLAYER_ANIMATION_DURATION) {
         st.isLocked = true; // 完成注册，标记为已锁定
-        initBaseline(st);
+        initBaseline(st, side);
         console.log(`玩家 '${side}' 已锁定!`);
         triggerFaceRecognition(side);
       }
@@ -509,11 +584,6 @@ function registrationPhase() {
   if (state.gameStarting) {
     const elapsed = timestamp - state.countdownStart;
     if (elapsed >= CONFIG.GAME.GAME_ANIMATION_DURATION) {
-
-      if (!ORIGINAL_ROI) ORIGINAL_ROI = deepCopy(CONFIG.ROI);
-
-      // 将 ROI 设置为上下全高并上锁
-      applyFullHeightROI();
       // console.log("倒计时结束，进入游戏阶段！");
       state.phase = 'playing';
       state.phaseStartTime = timestamp;
@@ -541,19 +611,19 @@ function playingPhase() {
     if (isPresent) {
       // 玩家在场
       if (!st.wasPresent) {
-        initBaseline(st);   
-        st.isJumping = false; 
+        // 玩家刚回来，重新初始化地面线
+        initBaseline(st, side); // MODIFIED: 调用新的 baseline 初始化
       }
     } else {
       // 玩家不在场
       if (st.wasPresent) {
-        st.isJumping = false; 
+        st.jumpState = 'ON_GROUND'; // NEW: 玩家离开时重置状态
       }
     }
 
     // 只有当玩家锁定且在场时，才执行跳跃检测
     if (st.isLocked && isPresent) {
-      detectJump(st);
+      detectJump(st, side); // MODIFIED: 调用新的 detectJump
     }
 
     // 在每一帧的最后，更新“上一帧的状态”，为下一帧的比较做准备
@@ -606,26 +676,6 @@ function endedPhase() {
     state.gameEnded = true;
     state.gameResult = true;
   } else {
-      if (state.pendingROI) {
-      // 先把 ORIGINAL_ROI 恢复到 CONFIG（相当于 restore，但不改变 roiLocked）
-      Object.assign(CONFIG.ROI.LEFT,  ORIGINAL_ROI.LEFT);
-      Object.assign(CONFIG.ROI.RIGHT, ORIGINAL_ROI.RIGHT);
-
-      // 再把 pending 覆盖上去（只会包含外部想修改的字段）
-      if (state.pendingROI.roi1) Object.assign(CONFIG.ROI.LEFT,  state.pendingROI.roi1);
-      if (state.pendingROI.roi2) Object.assign(CONFIG.ROI.RIGHT, state.pendingROI.roi2);
-
-      // 清理 pending 并更新 ORIGINAL_ROI 与离屏 canvas
-      state.pendingROI = null;
-      ORIGINAL_ROI = deepCopy(CONFIG.ROI);
-      recreateOffscreenCanvases();
-
-      // 最后统一解锁（保证在整个应用流程中没有短暂解锁窗口）
-      state.roiLocked = false;
-
-      console.log('[ROI] 已应用 pendingROI（在 ended/reset 时）');
-    }
-
     // 重置至注册阶段
     state.phase = 'registration';
     state.phaseStartTime = timestamp;
@@ -642,14 +692,19 @@ function endedPhase() {
       st.isPrepared = false;
       st.hasPerson = false;
       st.jumps = 0;
-      st.isJumping = false;
       st.baseline = 0;
       st.pose = null;
       st.userId = null;
       st.username = null;
       st.jwtToken = null;
-      st.justLanded = false;
+      st.jumpState = 'ON_GROUND';
       st.wasPresent = false;
+      st.lastJumpAnkle = { x: null, y: null };
+      st.isGoingUp = false;
+      st.last = { y: 0, time: 0 };
+      st.peak = { y: null, time: 0 };
+      st.trough = { y: null, time: 0 };
+      st.lastJumpTime = 0;
 
       window.parent.postMessage(JSON.stringify({ type: 'faceClear', side }), '*');
     });
@@ -971,6 +1026,31 @@ function stopRecordingAndSave() {
   console.log('[Recording] stopped and cleared at', new Date().toISOString());
 }
 
+/**
+ * [新增] 内部辅助函数：记录一次跳跃并捕获脚踝坐标
+ * @param {object} st - state.left 或 state.right
+ * @param {string} side - 'left' 或 'right'
+ */
+function _recordJump(st, side) {
+  if (!st.pose || st.pose.length < 29) { // MediaPipe 姿势有 33 个点，脚踝是 27 和 28
+    console.warn(`[${side}] _recordJump: 姿势数据不完整，无法捕获脚踝`);
+    st.jumps++; // 仍然计数，但发出警告
+    return;
+  }
+
+  const leftAnkle = st.pose[27];  // left_ankle
+  const rightAnkle = st.pose[28]; // right_ankle
+
+  // Y 坐标越大，越*低*（越靠近屏幕底部）
+  const lowerAnkle = (leftAnkle.y >= rightAnkle.y) ? leftAnkle : rightAnkle;
+
+  st.lastJumpAnkle.x = lowerAnkle.x;
+  st.lastJumpAnkle.y = lowerAnkle.y;
+  st.jumps++; // 增加计数
+
+  console.log(`[${side}] Jump counted! Total: ${st.jumps}. Ankle at (${lowerAnkle.x.toFixed(3)}, ${lowerAnkle.y.toFixed(3)})`);
+}
+
 //传输数据给flutter部分
 setInterval(() => {
   const msg = {
@@ -978,11 +1058,15 @@ setInterval(() => {
     isPrepared1:   state.left.isPrepared,
     isLocked1:     state.left.isLocked,
     jumpCount1:    state.left.jumps,
+    jump1AnkleX:   state.left.lastJumpAnkle.x,
+    jump1AnkleY:   state.left.lastJumpAnkle.y,
 
     hasPerson2:    state.right.hasPerson,
     isPrepared2:   state.right.isPrepared,
     isLocked2:     state.right.isLocked,
     jumpCount2:    state.right.jumps,
+    jump2AnkleX:   state.right.lastJumpAnkle.x,
+    jump2AnkleY:   state.right.lastJumpAnkle.y,
 
     gameStarting:      state.gameStarting,
     phaseStartTimestamp: state.phaseStartTime,

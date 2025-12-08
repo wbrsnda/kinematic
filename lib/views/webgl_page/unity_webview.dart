@@ -66,9 +66,42 @@ class _UnityWebViewPageState extends State<UnityWebViewPage> {
           repository.hasPerson1    = data['hasPerson1'] as bool;
           repository.isPrepared1   = data['isPrepared1'] as bool;
           repository.jumpCount1    = data['jumpCount1'] as int;
+          num? rawX1 = data['jump1AnkleX'] as num?;
+          num? rawY1 = data['jump1AnkleY'] as num?;
+          if (rawX1 != null) {
+            // 1. 转换为 Unity 坐标
+            double unityX1 = (rawX1.toDouble() - 0.5) * 800;
+            // 2. 进行 X 轴镜像
+            repository.jump1AnkleX = -unityX1; // 或 unityX1 * -1;
+          } else {
+            repository.jump1AnkleX = null;
+          }
+          if (rawY1 != null) {
+            repository.jump1AnkleY = (0.5 - rawY1.toDouble()) * 600;
+          } else {
+            repository.jump1AnkleY = null;
+          }
+
           repository.hasPerson2    = data['hasPerson2'] as bool;
           repository.isPrepared2   = data['isPrepared2'] as bool;
           repository.jumpCount2    = data['jumpCount2'] as int;
+          num? rawX2 = data['jump2AnkleX'] as num?;
+          num? rawY2 = data['jump2AnkleY'] as num?;
+
+          if (rawX2 != null) {
+            // 1. 转换为 Unity 坐标
+            double unityX2 = (rawX2.toDouble() - 0.5) * 800;
+            // 2. 进行 X 轴镜像
+            repository.jump2AnkleX = -unityX2; // 或 unityX2 * -1;
+          } else {
+            repository.jump2AnkleX = null;
+          }
+          if (rawY2 != null) {
+            repository.jump2AnkleY = (0.5 - rawY2.toDouble()) * 600;
+          } else {
+            repository.jump2AnkleY = null;
+          }
+
           repository.gameStarting  = data['gameStarting'] as bool;
           repository.gameEnded     = data['gameEnded'] as bool;
 
@@ -216,9 +249,15 @@ class _UnityWebViewPageState extends State<UnityWebViewPage> {
         'hasPerson1': repository.hasPerson1,
         'isPrepared1': repository.isPrepared1,
         'jumpCount1': repository.jumpCount1,
+        'jump1AnkleX': repository.jump1AnkleX, 
+        'jump1AnkleY': repository.jump1AnkleY,
+
         'hasPerson2': repository.hasPerson2,
         'isPrepared2': repository.isPrepared2,
         'jumpCount2': repository.jumpCount2,
+        'jump2AnkleX': repository.jump2AnkleX, 
+        'jump2AnkleY': repository.jump2AnkleY,
+
         'gameStarting': repository.gameStarting,
         'gameEnded': repository.gameEnded,
       };
