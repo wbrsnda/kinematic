@@ -25,7 +25,7 @@ flutter run -d chrome
 ## 打包项目
 
 ```bash
-flutter -clean
+flutter clean
 flutter pub get
 flutter build web
 ```
