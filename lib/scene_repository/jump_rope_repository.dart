@@ -13,12 +13,14 @@ class JumpRopeRepository extends BaseRepository {
   factory JumpRopeRepository() => _instance;
     bool hasPerson1 = false;
     bool isPrepared1 = false;
+    bool isLocked1 = false;
     int jumpCount1 = 0;
     double? jump1AnkleX;
     double? jump1AnkleY;
 
     bool hasPerson2 = false;
     bool isPrepared2 = false;
+    bool isLocked2 = false;
     int jumpCount2 = 0;
     double? jump2AnkleX;
     double? jump2AnkleY;
@@ -58,12 +60,14 @@ class JumpRopeRepository extends BaseRepository {
   void _initializeParameters() {
     hasPerson1 = false;
     isPrepared1 = false;
+    bool isLocked1 = false;
     jumpCount1 = 0;
     jump1AnkleX = null;
     jump1AnkleY = null;
 
     hasPerson2 = false;
     isPrepared2 = false;
+    bool isLocked2 = false;
     jumpCount2 = 0;
     jump2AnkleX = null;
     jump2AnkleY = null;
@@ -87,7 +91,7 @@ class JumpRopeRepository extends BaseRepository {
     box2Height = 480;
 
     playerAnimationDuration = 3;
-    gameAnimationDuration = 8;
+    gameAnimationDuration = 5;
 
     gameplayDuration = 60;
     bufferDuration = 3;

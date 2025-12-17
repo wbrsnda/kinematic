@@ -65,6 +65,7 @@ class _UnityWebViewPageState extends State<UnityWebViewPage> {
           
           repository.hasPerson1    = data['hasPerson1'] as bool;
           repository.isPrepared1   = data['isPrepared1'] as bool;
+          repository.isLocked1     = (data['isLocked1'] as bool?) ?? false;
           repository.jumpCount1    = data['jumpCount1'] as int;
           num? rawX1 = data['jump1AnkleX'] as num?;
           num? rawY1 = data['jump1AnkleY'] as num?;
@@ -84,6 +85,7 @@ class _UnityWebViewPageState extends State<UnityWebViewPage> {
 
           repository.hasPerson2    = data['hasPerson2'] as bool;
           repository.isPrepared2   = data['isPrepared2'] as bool;
+          repository.isLocked2     = (data['isLocked2'] as bool?) ?? false;
           repository.jumpCount2    = data['jumpCount2'] as int;
           num? rawX2 = data['jump2AnkleX'] as num?;
           num? rawY2 = data['jump2AnkleY'] as num?;
@@ -248,12 +250,14 @@ class _UnityWebViewPageState extends State<UnityWebViewPage> {
       final playerData = {
         'hasPerson1': repository.hasPerson1,
         'isPrepared1': repository.isPrepared1,
+        'isLocked1': repository.isLocked1,
         'jumpCount1': repository.jumpCount1,
         'jump1AnkleX': repository.jump1AnkleX, 
         'jump1AnkleY': repository.jump1AnkleY,
 
         'hasPerson2': repository.hasPerson2,
         'isPrepared2': repository.isPrepared2,
+        'isLocked2': repository.isLocked2,
         'jumpCount2': repository.jumpCount2,
         'jump2AnkleX': repository.jump2AnkleX, 
         'jump2AnkleY': repository.jump2AnkleY,

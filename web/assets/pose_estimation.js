@@ -53,6 +53,8 @@ const state = {
     peak: { y: null, time: 0 }, 
     trough: { y: null, time: 0 },
     lastJumpTime: 0,
+    visualPeakY: null,   
+    visualTroughY: null,
   },
   right: { 
     pose: null, 
@@ -73,6 +75,8 @@ const state = {
     peak: { y: null, time: 0 }, 
     trough: { y: null, time: 0 },
     lastJumpTime: 0,
+    visualPeakY: null,
+    visualTroughY: null,
   },
   phase: 'registration',     // 当前游戏阶段：registration, playing, ended
   phaseStartTime: 0,         // 阶段开始时间戳
@@ -92,6 +96,9 @@ let poseRight = null;
 let offLeft = null, offRight = null;
 let offCtxL = null, offCtxR = null;
 let lastTimestamp = 0;
+
+let debugCanvas = null;
+let debugCtx = null;
 
 function deepCopy(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -181,6 +188,79 @@ window.initPoseEstimator = async function (videoElement, canvasElement) {
     canvas = canvasElement;
     ctx = canvas.getContext('2d');
 
+    debugCanvas = document.getElementById('debugCanvas');
+    if (debugCanvas) {
+        debugCtx = debugCanvas.getContext('2d');
+    }
+
+    // [新增] 按钮点击事件绑定
+    const debugContainer = document.getElementById('debugContainer');
+    const toggleBtn = document.getElementById('toggleDebugBtn');
+    const fullscreenBtn = document.getElementById('fullscreenBtn'); // 确保获取了全屏按钮
+    
+    // 绑定“隐藏/显示”按钮逻辑
+    if (toggleBtn && debugContainer) {
+        
+        // 绑定点击事件
+        toggleBtn.onclick = () => {
+            // 获取当前的显示状态（兼容 inline style 和 computed style）
+            const isHidden = debugContainer.style.display === 'none' || debugContainer.style.display === '';
+            
+            console.log('点击切换按钮。当前状态:', debugContainer.style.display, '是否隐藏:', isHidden);
+
+            if (isHidden) {
+                // === 切换为显示状态 ===
+                debugContainer.style.display = 'block'; 
+                toggleBtn.innerText = '隐藏窗口';
+                
+                // [关键修复] 必须手动把全屏按钮也显示出来
+                if (fullscreenBtn) {
+                    fullscreenBtn.style.display = 'inline-block';
+                }
+            } else {
+                // === 切换为隐藏状态 ===
+                debugContainer.style.display = 'none';
+                toggleBtn.innerText = '显示窗口';
+                
+                // [关键修复] 隐藏窗口时，顺便把全屏按钮也隐藏
+                if (fullscreenBtn) {
+                    fullscreenBtn.style.display = 'none';
+                }
+            }
+        };
+    } else {
+        console.error('❌ 未找到按钮或容器，请检查 index.html 中的 ID 是否正确');
+    }
+
+    // [新增] 绑定“全屏放大”按钮逻辑 (防止之前漏掉)
+    if (fullscreenBtn && debugCanvas) {
+        fullscreenBtn.onclick = () => {
+            console.log('点击全屏按钮');
+            requestFullScreen(debugCanvas);
+        };
+        debugCanvas.ondblclick = () => {
+            console.log('双击Canvas');
+            requestFullScreen(debugCanvas);
+        };
+    }
+
+    // 辅助函数：处理不同浏览器的全屏 API
+    function requestFullScreen(element) {
+        try {
+            if (element.requestFullscreen) {
+                element.requestFullscreen();
+            } else if (element.mozRequestFullScreen) {    
+                element.mozRequestFullScreen();
+            } else if (element.webkitRequestFullscreen) { 
+                element.webkitRequestFullscreen();
+            } else if (element.msRequestFullscreen) {     
+                element.msRequestFullscreen();
+            }
+        } catch(e) {
+            console.error('全屏失败:', e);
+        }
+    }
+
     // 初始化离屏Canvas
     const init = () => {
       // 在 canvas.width/height 设置完后（video.readyState >=2 or loadeddata 回调内）
@@ -241,6 +321,7 @@ function processFrame() {
     processROI('left',  offLeft,  offCtxL, CONFIG.ROI[mapSideToRoiKey('left')],  timestamp),
   processROI('right', offRight, offCtxR, CONFIG.ROI[mapSideToRoiKey('right')], timestamp)
   ]).then(() => {
+    drawUI();
     requestAnimationFrame(processFrame);
   }).catch(handleError);
 }
@@ -348,10 +429,17 @@ function initBaseline(st, side) {
   const now = performance.now();
   st.last.y = getBodyCenter(st.pose);
   st.last.time = now;
+
+  st.debugBaseline = getBodyCenter(st.pose);
+
   st.isGoingUp = false; 
   st.peak.y = null;
   st.trough.y = null;
   st.lastJumpTime = 0; 
+
+  st.visualPeakY = null;
+  st.visualTroughY = null;
+
   console.log(`[${side}] Jump detection (velocity-based) initialized.`);
 }
 
@@ -382,7 +470,7 @@ function detectJump(st, side) {
       return;
   }
 
-  const jumpHeightThreshold = bodyHeight * 0.03; // 最小跳跃高度阈值 (基于身体高度的%)
+  const jumpHeightThreshold = bodyHeight * 0.025; // 最小跳跃高度阈值 (基于身体高度的%)
   
   // [修复2] 名字改为 Debounce (防抖)，这更符合其真实意图
   // 用于防止一次跳跃被（因抖动）计为两次，而不是限制最大速度
@@ -397,6 +485,7 @@ function detectJump(st, side) {
       st.isGoingUp = false; // 转向
       st.peak.y = st.last.y;  // 记录波峰 (最高点)
       st.peak.time = st.last.time;
+      st.visualPeakY = st.peak.y;
       st.trough.y = null; // 波峰已找到，清除旧的波谷
     }
   } else {
@@ -407,6 +496,7 @@ function detectJump(st, side) {
       st.isGoingUp = true; // 转向
       st.trough.y = st.last.y;
       st.trough.time = st.last.time;
+      st.visualTroughY = st.trough.y;
 
       // 如果在这次起跳前，我们已经有了一个“波峰”
       if (st.peak.y) {
@@ -442,6 +532,8 @@ function detectJump(st, side) {
         // 判定这就是“波谷”
         st.trough.y = st.last.y;
         st.trough.time = st.last.time;
+
+        st.visualTroughY = st.trough.y;
 
         // --- 手动运行一次计数检查（逻辑同上） ---
         const jumpHeight = st.trough.y - st.peak.y;
@@ -488,60 +580,51 @@ function registrationPhase() {
   if (state.phaseStartTime === 0) {
     state.phaseStartTime = timestamp;
   }
-  //更新每个玩家的独立状态（是否有人、是否准备、是否锁定）
+
+  // 更新每个玩家的独立状态
   ['left', 'right'].forEach(side => {
     const st = state[side];
-    st.hasPerson = !!st.pose; // 规则1：持续检测是否有人
+    
+    // === 核心修改 1：检测是否已锁定 ===
+    // 如果已锁定，我们强制认为“人还在，且准备好了”
+    // 这样可以防止在倒计时期间，因为人短暂离开导致的 UI 变化或状态丢失
+    if (st.isLocked) {
+      st.hasPerson = true;  // 【强制设为 true】实现你的方案
+      st.isPrepared = true; // 【强制设为 true】
+      return; // 直接跳过后续检测，保持这个状态直到游戏开始
+    }
 
-    // 如果框内无人，则处理离开逻辑
+    // --- 以下是未锁定的常规检测逻辑 ---
+    
+    // 实时检测人是否在
+    st.hasPerson = !!st.pose; 
+
     if (!st.hasPerson) {
-      // 如果离开的玩家是已锁定的，这会影响全局状态，在下方统一处理
-      if (st.isLocked) {
-        console.log(`玩家 '${side}' 已锁定但离开。`);
-        st.isLocked = false;
-
-        const hadIdentity = st.username != null || st.userId != null;
-        st.userId = null;
-        st.username = null;
-
-        if (hadIdentity) {
-          window.parent.postMessage(JSON.stringify({
-            type: 'faceClear',
-            side
-          }), '*');
-          // console.log('[JS→Flutter] faceClear 发送：', { side });
-        }
-      }
-      // 重置该玩家的准备状态
       st.isPrepared = false;
       st.prepareStartTime = null;
-      return; // 继续处理另一位玩家
+      return; 
     }
 
-    // 如果玩家已锁定，则无需再进行举手检测
-    if (st.isLocked) {
-      return;
-    }
-
-    // 检测举手动作
+    // 检测举手逻辑
     const [lWrist, rWrist] = [st.pose[15], st.pose[16]];
     const [lShoulder, rShoulder] = [st.pose[11], st.pose[12]];
-    const isHandRaised = rShoulder.y - rWrist.y > 0.15 ;
+    const isHandRaised = rShoulder.y > rWrist.y;
 
     if (isHandRaised) {
-      st.isPrepared = true; // 标记为正在准备
+      st.isPrepared = true; 
       if (!st.prepareStartTime) {
-        st.prepareStartTime = timestamp; // 记录准备开始时间
+        st.prepareStartTime = timestamp; 
       }
-      // 规则2：检查是否持续举手3秒
       if (timestamp - st.prepareStartTime >= CONFIG.GAME.PLAYER_ANIMATION_DURATION) {
-        st.isLocked = true; // 完成注册，标记为已锁定
+        st.isLocked = true; 
+        st.hasPerson = true;  // 锁定瞬间确保为 true
+        st.isPrepared = true; // 锁定瞬间确保为 true
+        
         initBaseline(st, side);
         console.log(`玩家 '${side}' 已锁定!`);
         triggerFaceRecognition(side);
       }
     } else {
-      // 如果手放下，则重置准备状态
       st.isPrepared = false;
       st.prepareStartTime = null;
     }
@@ -549,36 +632,31 @@ function registrationPhase() {
 
   // 根据所有玩家的组合状态，管理全局游戏进程（倒计时）
   
-  // 为了方便判断，获取双方玩家的状态
   const left = state.left;
   const right = state.right;
 
   // 计算当前已锁定和正在准备的玩家数量
   const lockedCount = (left.isLocked ? 1 : 0) + (right.isLocked ? 1 : 0);
+  // 注意：这里只计算“正在准备且未锁定”的人
   const preparingCount = ((left.isPrepared && !left.isLocked) ? 1 : 0) + ((right.isPrepared && !right.isLocked) ? 1 : 0);
 
   // 规则3.■：如果倒计时正在进行，但有其他玩家开始准备（举手），则立刻停止倒计时
-  // 这是解决“竞速条件”的关键逻辑
   if (state.gameStarting && preparingCount > 0) {
     // console.log("检测到有新玩家正在准备，已暂停倒计时！");
-    state.gameStarting = false; // 停止倒计时
+    state.gameStarting = false; 
     state.countdownStart = null;
   }
 
   // 规则3：当有玩家锁定，且【无人】正在准备时，启动或重启5秒倒计时
-  // 这个条件确保了只有在所有人都“就位”后，倒计时才会开始
   if (lockedCount > 0 && preparingCount === 0 && !state.gameStarting) {
     // console.log(`已有 ${lockedCount} 名玩家锁定，且无人准备中，启动/重启 5 秒倒计时！`);
     state.gameStarting = true;
     state.countdownStart = timestamp;
   }
   
-  // 如果有锁定的玩家离开，也需要停止倒计时
-  if (state.gameStarting && lockedCount === 0) {
-    // console.log("所有已锁定的玩家都已离开，终止倒计时。");
-    state.gameStarting = false;
-    state.countdownStart = null;
-  }
+  // 原有的“如果所有已锁定玩家都离开则停止倒计时”的逻辑被移除。
+  // 因为现在 isLocked 不会因为离开而变成 false，所以 lockedCount 不会因为离开而减少。
+  // 这意味着：一旦有人锁定，即使他跑出去了，倒计时也会继续，游戏会正常开始。
 
   // 如果倒计时正在进行，则计算剩余时间
   if (state.gameStarting) {
@@ -606,27 +684,38 @@ function playingPhase() {
 
   ['left', 'right'].forEach(side => {
     const st = state[side];
-    const isPresent = !!st.pose;
+    
+    // 这里必须用实时的 pose 来判断物理上人是否在场
+    // 即使 registration 阶段我们强制了 hasPerson=true，这里如果摄像头没看到人，pose 依然是 null
+    const isPresent = !!st.pose; 
+
+    // 同步更新 UI 状态 (供 Flutter 显示用)
+    st.hasPerson = isPresent; 
 
     if (isPresent) {
-      // 玩家在场
+      // === 核心修改 2：人刚回来时的处理 ===
       if (!st.wasPresent) {
-        // 玩家刚回来，重新初始化地面线
-        initBaseline(st, side); // MODIFIED: 调用新的 baseline 初始化
+        const now = performance.now();
+        // 如果是第一次运行，或者消失时间超过 1 秒
+        // 这防止了边缘抖动导致的反复重置
+        if (st.last.time === 0 || (now - st.last.time > 1000)) {
+           console.log(`[${side}] 玩家回归/入场，重置基准线`);
+           initBaseline(st, side);
+        }
+      }
+      
+      // 只要锁定了，且物理上人就在画面里，就检测
+      if (st.isLocked) {
+        detectJump(st, side);
       }
     } else {
-      // 玩家不在场
+      // 物理上人不在
       if (st.wasPresent) {
-        st.jumpState = 'ON_GROUND'; // NEW: 玩家离开时重置状态
+         // 刚离开瞬间，重置状态防止浮空
+         st.jumpState = 'ON_GROUND';
       }
     }
 
-    // 只有当玩家锁定且在场时，才执行跳跃检测
-    if (st.isLocked && isPresent) {
-      detectJump(st, side); // MODIFIED: 调用新的 detectJump
-    }
-
-    // 在每一帧的最后，更新“上一帧的状态”，为下一帧的比较做准备
     st.wasPresent = isPresent;
   });
 
@@ -642,12 +731,10 @@ function playingPhase() {
     submitSportRecordsForBothSides(state.settlementStartTimeISO)
       .then((results) => {
         console.log('[submitSportRecordsForBothSides] done', results);
-        // 上传完成后再停止记录并清空内存
         stopRecordingAndSave();
       })
       .catch((err) => {
         console.error('[submitSportRecordsForBothSides] error', err);
-        // 即便上传失败也调用停止与清理（上层宿主会有失败通知，可安排重试）
         stopRecordingAndSave();
       });
   }
@@ -1139,3 +1226,109 @@ setInterval(() => {
 //   }
 // });
 
+function drawUI() {
+  // 1. 绘制主 Canvas (保持不变)
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(video, 0, 0);
+  
+  // 绘制主界面 ROI 框 (保持不变)
+  [CONFIG.ROI.LEFT, CONFIG.ROI.RIGHT].forEach(roi => {
+    ctx.strokeStyle = roi.color;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(
+      canvas.width * roi.left, 
+      0,
+      canvas.width * (roi.right - roi.left),
+      canvas.height
+    );
+  });
+
+  // ============================================================
+  // [修改] 绘制右上角 Debug 小窗口
+  // ============================================================
+  if (debugCtx && video) {
+    // 1. 保存绘图状态
+    debugCtx.save();
+
+    // 2. 镜像翻转
+    debugCtx.translate(debugCanvas.width, 0);
+    debugCtx.scale(-1, 1);
+
+    // 3. 绘制视频背景
+    debugCtx.clearRect(0, 0, debugCanvas.width, debugCanvas.height);
+    debugCtx.drawImage(video, 0, 0, debugCanvas.width, debugCanvas.height);
+
+    // 4. 遍历左右侧
+    ['left', 'right'].forEach(side => {
+      const st = state[side];
+      
+      // --- A. 绘制骨架 (保持不变) ---
+      if (st.pose) {
+        const debugDrawer = new mpTasks.DrawingUtils(debugCtx);
+        debugDrawer.drawConnectors(st.pose, mpTasks.PoseLandmarker.POSE_CONNECTIONS, { 
+            color: '#00FF00', 
+            lineWidth: 1 
+        });
+        debugDrawer.drawLandmarks(st.pose, { 
+            color: '#FF0000', 
+            radius: 1 
+        });
+      }
+
+      // --- B. [修改] 绘制波峰(Peak) 和 波谷(Trough) ---
+      // 仅在 playing 阶段且有人时绘制
+      if (st.pose && state.phase === 'playing') {
+          
+          const roiKey = mapSideToRoiKey(side);
+          const roi = CONFIG.ROI[roiKey];
+
+          if (roi) {
+            const xStart = roi.left * debugCanvas.width;
+            const xEnd = roi.right * debugCanvas.width;
+
+            // 1. 绘制波峰 (Peak) - 只要有历史值就一直画
+            if (st.visualPeakY !== null) {
+                const peakY = st.visualPeakY * debugCanvas.height;
+                
+                debugCtx.beginPath();
+                debugCtx.moveTo(xStart, peakY);
+                debugCtx.lineTo(xEnd, peakY);
+                debugCtx.strokeStyle = '#FF00FF'; // Magenta
+                debugCtx.lineWidth = 2;
+                debugCtx.setLineDash([]); 
+                debugCtx.stroke();
+            }
+
+            // 2. 绘制波谷 (Trough) - 只要有历史值就一直画
+            if (st.visualTroughY !== null) {
+                const troughY = st.visualTroughY * debugCanvas.height;
+
+                debugCtx.beginPath();
+                debugCtx.moveTo(xStart, troughY);
+                debugCtx.lineTo(xEnd, troughY);
+                debugCtx.strokeStyle = '#00FFFF'; // Cyan
+                debugCtx.lineWidth = 2;
+                debugCtx.setLineDash([]); 
+                debugCtx.stroke();
+            }
+
+            // 3. 绘制当前实时重心 (保持不变)
+            const currentY = getBodyCenter(st.pose) * debugCanvas.height;
+            debugCtx.beginPath();
+            debugCtx.arc((xStart + xEnd)/2, currentY, 4, 0, 2 * Math.PI);
+            debugCtx.fillStyle = '#FFFF00';
+            debugCtx.fill();
+          }
+      }
+    });
+
+    debugCtx.restore();
+    
+    // 6. 绘制错误文字
+    if (state.left.visibilityError || state.right.visibilityError) {
+         debugCtx.fillStyle = 'red';
+         debugCtx.font = '12px Arial';
+         debugCtx.fillText("无有效姿态", 10, 20); 
+    }
+  }
+}

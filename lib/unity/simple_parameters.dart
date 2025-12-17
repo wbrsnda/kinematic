@@ -131,3 +131,11 @@ void updateUserId1(String? value) {
 void updateUserId2(String? value) {
   repository.userId2 = (value?.trim().isEmpty ?? true) ? null : value!.trim();
 }
+
+void updateIsLocked1(bool newValue) {
+  repository.isLocked1 = newValue;
+}
+
+void updateIsLocked2(bool newValue) {
+  repository.isLocked2 = newValue;
+}
