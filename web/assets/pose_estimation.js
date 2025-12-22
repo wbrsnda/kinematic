@@ -352,24 +352,45 @@ async function processROI(side, offCanvas, offCtx, roi, timestamp) {
   const result = await (side === 'left' ? poseLeft : poseRight)
     .detectForVideo(offCanvas, timestamp);
 
-   if (result.landmarks.length > 0  && isBigEnough(result.landmarks[0])) {
+   if (result.landmarks.length > 0  && isValidPose(result.landmarks[0])) {
     updateState(side, result.landmarks[0], x, y);
   }else {
     state[side].pose = null;
   }
 }
 
-// ====== 骨架大小过滤 ======
-/**
- * 根据肩膀与臀部的归一化 y 值差异判断人体是否足够大
- * @param {Array} landmarks - 33 个关键点数组
- * @returns {boolean}
- */
-function isBigEnough(landmarks) {
-  const yTop = Math.min(landmarks[11].y, landmarks[12].y);
-  const yBot = Math.max(landmarks[23].y, landmarks[24].y);
-  const height = yBot - yTop;      // 归一化高度
-  return height > 0.15;             // 阈值可根据场景调整
+
+function isValidPose(landmarks) {
+  // --- 1. 大小过滤 (Size Filter) ---
+  // 防止捕捉背景小人，保证计算精度
+  // 计算躯干高度 (肩膀中点到臀部中点)
+  const yShoulder = (landmarks[11].y + landmarks[12].y) / 2;
+  const yHip = (landmarks[23].y + landmarks[24].y) / 2;
+  const bodyHeight = Math.abs(yHip - yShoulder);
+
+  // 假设阈值是 0.15 (根据实际场景调整)
+  if (bodyHeight < 0.15) {
+      // console.log("过滤：目标太小");
+      return false; 
+  }
+
+  // --- 2. 置信度过滤 (Confidence Filter) ---
+  // 保证关键点数据可靠
+
+  if (landmarks[23].visibility < 0.9 || landmarks[24].visibility < 0.9) {
+      // console.log("过滤：臀部不清");
+      return false;
+  }
+
+  // --- 3. (可选) 几何逻辑过滤 ---
+  // 比如头必须在臀部上面
+  const yNose = landmarks[0].y;
+  if (yNose > yHip) {
+      // console.log("过滤：倒立或误检");
+      return false;
+  }
+
+  return true;
 }
 
 
@@ -383,14 +404,16 @@ function updateState(side, landmarks, offsetX, offsetY) {
   const converted = landmarks.map(pt => ({
     x: (pt.x * off.width + offsetX) / canvas.width,      // 全局归一化 x
     y: (pt.y * off.height + offsetY) / canvas.height,    // 全局归一化 y（**关键**）
-    z: pt.z
+    z: pt.z,
+    visibility: pt.visibility
   }));
 
   // 平滑处理（保持原逻辑）
   st.pose = st.pose ? converted.map((lm, i) => ({
     x: lm.x * 0.3 + st.pose[i].x * 0.7,
     y: lm.y * 0.3 + st.pose[i].y * 0.7,
-    z: lm.z * 0.3 + st.pose[i].z * 0.7
+    z: lm.z * 0.3 + st.pose[i].z * 0.7,
+    visibility: lm.visibility
   })) : converted;
 
   if (state.phase === 'playing' && state.recording) {
@@ -410,7 +433,7 @@ function getBodyCenter(landmarks) {
 
 function getBodyHeight(landmarks) {
   // 使用肩膀(11, 12)和臀部(23, 24)的y值来估算身体高度
-  // (与 isBigEnough 的逻辑保持一致)
+  // (与 isValidPose 的逻辑保持一致)
   const yTop = Math.min(landmarks[11].y, landmarks[12].y);
   const yBot = Math.max(landmarks[23].y, landmarks[24].y);
   return Math.abs(yBot - yTop);
@@ -1247,22 +1270,26 @@ function drawUI() {
   // [修改] 绘制右上角 Debug 小窗口
   // ============================================================
   if (debugCtx && video) {
+    // 【修复点 1】定义 dWidth 和 dHeight
+    const dWidth = debugCanvas.width;
+    const dHeight = debugCanvas.height;
+
     // 1. 保存绘图状态
     debugCtx.save();
 
     // 2. 镜像翻转
-    debugCtx.translate(debugCanvas.width, 0);
+    debugCtx.translate(dWidth, 0); // 使用 dWidth
     debugCtx.scale(-1, 1);
 
     // 3. 绘制视频背景
-    debugCtx.clearRect(0, 0, debugCanvas.width, debugCanvas.height);
-    debugCtx.drawImage(video, 0, 0, debugCanvas.width, debugCanvas.height);
+    debugCtx.clearRect(0, 0, dWidth, dHeight); // 使用变量
+    debugCtx.drawImage(video, 0, 0, dWidth, dHeight); // 使用变量
 
     // 4. 遍历左右侧
     ['left', 'right'].forEach(side => {
       const st = state[side];
       
-      // --- A. 绘制骨架 (保持不变) ---
+      // --- A. 绘制骨架 ---
       if (st.pose) {
         const debugDrawer = new mpTasks.DrawingUtils(debugCtx);
         debugDrawer.drawConnectors(st.pose, mpTasks.PoseLandmarker.POSE_CONNECTIONS, { 
@@ -1273,47 +1300,70 @@ function drawUI() {
             color: '#FF0000', 
             radius: 1 
         });
+      
+        // --- A. 绘制核心点置信度 ---
+        const keyPoints = [11, 12, 23, 24, 27, 28];
+        
+        debugCtx.fillStyle = '#FFFF00'; 
+        debugCtx.font = '10px Arial';
+
+        keyPoints.forEach(index => {
+            const point = st.pose[index];
+            if (point) {
+                const score = (point.visibility || 0).toFixed(2);
+                
+                // 【修复点 2】现在 dWidth 和 dHeight 有定义了，不会报错
+                const x = point.x * dWidth;
+                const y = point.y * dHeight;
+
+                debugCtx.save();
+                debugCtx.translate(x, y); 
+                debugCtx.scale(-1, 1);    
+                debugCtx.fillText(score, 5, -5); 
+                debugCtx.restore();
+            }
+        });
       }
 
-      // --- B. [修改] 绘制波峰(Peak) 和 波谷(Trough) ---
-      // 仅在 playing 阶段且有人时绘制
+      // --- B. 绘制波峰(Peak) 和 波谷(Trough) ---
       if (st.pose && state.phase === 'playing') {
           
           const roiKey = mapSideToRoiKey(side);
           const roi = CONFIG.ROI[roiKey];
 
           if (roi) {
-            const xStart = roi.left * debugCanvas.width;
-            const xEnd = roi.right * debugCanvas.width;
+            // 【建议】这里也统一使用 dWidth 变量
+            const xStart = roi.left * dWidth;
+            const xEnd = roi.right * dWidth;
 
-            // 1. 绘制波峰 (Peak) - 只要有历史值就一直画
+            // 1. 绘制波峰 (Peak)
             if (st.visualPeakY !== null) {
-                const peakY = st.visualPeakY * debugCanvas.height;
+                const peakY = st.visualPeakY * dHeight; // 使用 dHeight
                 
                 debugCtx.beginPath();
                 debugCtx.moveTo(xStart, peakY);
                 debugCtx.lineTo(xEnd, peakY);
-                debugCtx.strokeStyle = '#FF00FF'; // Magenta
+                debugCtx.strokeStyle = '#FF00FF'; 
                 debugCtx.lineWidth = 2;
                 debugCtx.setLineDash([]); 
                 debugCtx.stroke();
             }
 
-            // 2. 绘制波谷 (Trough) - 只要有历史值就一直画
+            // 2. 绘制波谷 (Trough)
             if (st.visualTroughY !== null) {
-                const troughY = st.visualTroughY * debugCanvas.height;
+                const troughY = st.visualTroughY * dHeight; // 使用 dHeight
 
                 debugCtx.beginPath();
                 debugCtx.moveTo(xStart, troughY);
                 debugCtx.lineTo(xEnd, troughY);
-                debugCtx.strokeStyle = '#00FFFF'; // Cyan
+                debugCtx.strokeStyle = '#00FFFF'; 
                 debugCtx.lineWidth = 2;
                 debugCtx.setLineDash([]); 
                 debugCtx.stroke();
             }
 
-            // 3. 绘制当前实时重心 (保持不变)
-            const currentY = getBodyCenter(st.pose) * debugCanvas.height;
+            // 3. 绘制当前实时重心
+            const currentY = getBodyCenter(st.pose) * dHeight; // 使用 dHeight
             debugCtx.beginPath();
             debugCtx.arc((xStart + xEnd)/2, currentY, 4, 0, 2 * Math.PI);
             debugCtx.fillStyle = '#FFFF00';
