@@ -3,302 +3,168 @@
 当前项目总览和维护入口: 方案/项目总览与维护手册.md
 项目名: sportassistancesystem-server-logic (跳绳运动后端系统)
 服务器: 111.231.101.232
-本地路径: C:\poli\jumpsystem\kinematic_server
-服务器路径: /app/jump/kinematic_server
 
 ====================================
 一、运行环境
 ====================================
-- Node.js (版本不确定，建议 v18+)
-- MongoDB (本地 127.0.0.1:27017, 数据库名: kinematic)
-- PM2 (进程管理)
-- npm (包管理)
-
-Flask 辅助服务（同服务器）:
-- 端口 5000: 手势识别
-- 端口 7000: 3D动作识别
-- 端口 9000: 人脸特征提取 (REC_URL)
+- Node.js 18+
+- MongoDB（默认 127.0.0.1:27017，数据库名 kinematic）
+- PM2（Node 后端进程管理）
+- npm
+- Nginx（大屏网页、登录注册网页、后端/人脸服务反代）
+- Python 3.10 + InsightFace/ONNX Runtime（人脸服务）
 
 ====================================
-二、部署架构总览
+二、部署架构
 ====================================
 
-                     Nginx (80/443)
+                         Nginx
                     /       |       \
                    /        |        \
-           大屏端Flutter   小程序注册页   后端API代理
-          /app/jump/web  /app/jump/     /api/* → 127.0.0.1:8080
-                         wxapp-login-
-                         regist-master
-                         web/web/dist
+        大屏网页(80/443)  登录/注册网页(81)  /api/  /face-api/
+        /app/jump/web    /app/jump/        ├─ /api/ → 127.0.0.1:8080
+                          wxapp-login-      └─ /face-api/ → 127.0.0.1:9000
+                          regist-masterweb/
+                          web/dist
 
-- 后端 Node.js (Express) 监听 127.0.0.1:8080，不直接暴露
-- Nginx 对外暴露 80/443，反向代理 /api/* 到后端
-- 大屏端 (Flutter Web) 为纯静态文件，由 Nginx 直接托管
-- 小程序/网页注册前端为独立项目，同样由 Nginx 直接托管
-
-域名与根目录映射:
-  server_name           root                     说明
-  ─────────────────────────────────────────────────────
-  www.zgslab.com       /app/jump/web             大屏端域名
-  zgslab.com           /app/jump/web             大屏端域名(裸域)
-  111.231.101.232      /app/jump/web             直接访问 IP(大屏端)
-  _ (catch-all)        /app/jump/wxapp-login-    小程序/网页注册前端
-                       regist-masterweb/web/dist
-
-注意: 服务器上只有 /app/jump/web/ 这一份大屏端，没有副本。
+路径映射：
+  大屏网页：/app/jump/web
+  后端：/app/jump/kinematic_server
+  登录/注册网页：/app/jump/wxapp-login-regist-masterweb/web/dist
+  人脸服务：/app/jump/face_service（9000）
+  后端 PM2 进程：kinematic-server
+  人脸 systemd 服务：face.service
 
 ====================================
-三、各组件更新与重启方式
+三、服务和更新方式
 ====================================
 
-1. 后端 Node.js (Express 代码)
+1. 大屏网页静态文件
+   路径: /app/jump/web/
+   更新方式: 替换 index.html、main.dart.js、assets/、web/unity-content/ 等对应文件
+   无需重启 Nginx
+   注意: 浏览器会缓存 JS/CSS；index.html 中脚本 URL 带 ?v= 版本号，更新后需 Ctrl+F5。
+
+2. 后端 Node.js (Express)
    路径: /app/jump/kinematic_server/
-   PM2 应用名: kinematic-server
-   代码提交后需重启:
-     pm2 restart all
-   查看日志:
+   更新后执行:
+     pm2 restart kinematic-server
+   查看状态/日志:
+     pm2 ls
      pm2 logs kinematic-server
+     tail -50 /home/ubuntu/.pm2/logs/kinematic-server-out.log
 
-2. 大屏端 Flutter Web (静态文件)
-   路径: /app/jump/web/  (唯一一份)
-   更新方式: 按第十二节清单替换 assets/、main.dart.js、index.html、
-             flutter_bootstrap.js、flutter_service_worker.js 及 Unity 文件；
-             Nginx 直接读磁盘
-   重启: 无需重启 Nginx
-   注意: 浏览器会缓存 JS 文件，用户需 Ctrl+F5 硬刷新
-         如要强制用户刷新，在 index.html 引用 URL 后加 ?v=版本号
+3. 人脸服务 Flask/Gunicorn
+   路径: /app/jump/face_service/
+   systemd 单元: /etc/systemd/system/face.service
+   更新后执行:
+     sudo systemctl daemon-reload
+     sudo systemctl restart face.service
+   查看状态/日志:
+     systemctl status face.service
+     sudo journalctl -u face.service -f
 
-3. 小程序/网页注册前端 (静态文件)
+4. 登录/注册网页
    路径: /app/jump/wxapp-login-regist-masterweb/web/dist/
-   更新方式: 替换静态文件即可
-   重启: 无需重启 Nginx
+   更新方式: 替换构建后的静态文件
+   无需重启 Nginx
 
-4. Nginx 本身
-   配置修改后需重载:
-     sudo nginx -s reload
-   检查配置:
-     sudo nginx -T
-
-5. Flask 辅助服务
-   人脸特征提取 9000 / 手势识别 5000 / 3D动作识别 7000
-   使用 systemd 或 screen 管理，重启方式视具体部署而定
+5. Nginx 配置
+   路径: /etc/nginx/sites-available/jump
+   更新后执行:
+     sudo nginx -t
+     sudo systemctl reload nginx
 
 ====================================
-四、配置文件
+四、Nginx 路由
 ====================================
-.env (不提交到 git，服务器上手动维护):
-  MONGO_URI=mongodb://localhost:27017/kinematic
-  REC_URL=http://10.1.20.203:9000/extract   (人脸特征提取服务)
-  JWT_SECRET=kinematic
+
+- /            大屏页面（listen 80/IP、443/域名）
+- /face-api/   反向代理到 http://127.0.0.1:9000/，用于 /face-api/extract 与 /face-api/health
+  proxy_request_buffering on;
+  client_max_body_size 10m;
+  client_body_timeout 5s;
+  proxy_connect_timeout 3s;
+  proxy_send_timeout 10s;
+  proxy_read_timeout 12s;
+- /api/、/auth/、/users/、/admin/ 等由后端 8080 提供（当前大屏端使用绝对地址 http://111.231.101.232:8080；登录注册页按环境配置访问）
+
+====================================
+五、后端配置
+====================================
+
+后端运行需要 .env（不提交仓库），包含:
+  MONGO_URI=...
+  JWT_SECRET=...
   PORT=8080
+  REC_URL=http://127.0.0.1:9000/extract
 
-注意: .env 在 .gitignore 中，clone 后需手动创建。
+不要将 .env、数据库连接串、JWT 密钥写入仓库或日志。
 
-====================================
-五、项目结构
-====================================
-.
-├── app.js                 # 入口，挂载路由、连接数据库
-├── bin/www                # 启动脚本 (Express 标准)
-├── package.json
-├── .env                   # 环境变量 (不提交)
-├── .gitignore
-├── models/
-│   ├── users/users.js     # User 模型 (含 studentId, linkedTo, faceImage)
-│   ├── games/games.js     # Games 模型
-│   └── sportRecod/        # SportRecord 模型
-├── routes/
-│   ├── auth/auth.js       # 注册 /auth/register, /auth/register2
-│   │                      # 登录 /auth/login/password
-│   │                      # 人脸登录 /auth/login/face, /auth/login/face/clientside
-│   ├── users.js           # 用户信息 /users/info, /users/info2, /users/update 等
-│   ├── admin.js           # 管理员页面 /admin/downloads (仅服务器上有)
-│   ├── api/
-│   │   ├── api.js         # 通用 API 路由
-│   │   ├── recognition.js # 人脸识别 /api/recognize/face, 动作识别等
-│   │   ├── record.js      # 运动记录 API
-│   │   └── board.js       # 排行榜 API
-│   ├── common.js          # 公共路由
-│   └── test.js            # 测试路由
-├── utils/
-│   ├── faceUtils.js       # 人脸比对工具 (余弦相似度, 阈值 0.4)
-│   ├── generateToken.js   # JWT 生成
-│   └── authenticateToken.js # JWT 认证中间件
-├── public/                # 静态文件目录
-│   └── uploads/faces/     # 人脸原图存储目录
-├── views/                 # Jade 模板
-├── pose-data/             # 跳绳姿态数据文件 (服务器上)
-│   └── {userId}/{recordId}.ndjson
-└── bind.sh                # 管理员绑定游客账号脚本 (本地和服务器一致)
+人脸服务可通过环境变量配置:
+  PORT=9000
+  INSIGHTFACE_MODEL_PACK=buffalo_l
+  INSIGHTFACE_CTX_ID=-1
+  INSIGHTFACE_DET_SIZE=640,640
+  FACE_LOCK_TIMEOUT=4.0
+  FACE_MAX_CONTENT_LENGTH=10485760
 
 ====================================
-六、API 接口一览
-====================================
-认证:
-  POST /auth/register           # 注册 (人脸特征 + 可选信息)
-  POST /auth/register2          # 注册 (带学号)
-  POST /auth/login/password     # 密码登录
-  POST /auth/login/face         # 人脸登录 (移动端)
-  POST /auth/login/face/clientside  # 人脸登录 (大屏端, 可创建游客)
-
-用户:
-  GET  /users/info              # 获取用户信息 (需 token)
-  GET  /users/info2             # 获取用户信息 (含学号, 需 token)
-  PUT  /users/update            # 修改用户信息
-  PUT  /users/update-password   # 修改密码
-  PUT  /users/update-face       # 更新人脸特征
-
-识别:
-  POST /api/recognize/face      # 批量人脸识别 (跳绳期持续调用)
-  POST /api/recognize/motion    # 2D动作识别 (转发到 Flask 7000)
-  POST /api/recognize/gesture   # 手势识别 (转发到 Flask 5000)
-  POST /api/recognize/3d_pose   # 3D姿态识别 (转发到 Flask 5000)
-
-管理:
-  GET  /admin/downloads         # 姿态数据管理页面
-  GET  /admin/api/pose-files    # 搜索用户姿态文件
-  GET  /admin/api/all-pose-users# 全部有姿态数据的用户列表
-
-其他:
-  GET  /test                    # 测试路由
-
-====================================
-七、数据库
-====================================
-- MongoDB 仅绑定 127.0.0.1 (仅本地可访问)
-- 数据库名: kinematic
-- 主要集合: users, sportrecords, games
-- 数据备份: mongodump
-
-====================================
-八、数据文件
-====================================
-- 姿态数据: /pose-data/{userId}/{recordId}.ndjson (服务器上)
-- 人脸原图: /public/uploads/faces/  (新增)
-- 管理员页面: http://111.231.101.232:8080/admin/downloads
-
-====================================
-九、常见操作
-====================================
-1. 安装依赖:        npm install
-2. 新增包:          npm install <包名>
-3. 后端日志:        pm2 logs kinematic-server
-4. 后端重启:        pm2 restart all
-5. Nginx 重载:      sudo nginx -s reload
-6. Nginx 检查:      sudo nginx -T
-7. 绑定游客:        ./bind.sh <正式用户名> <游客用户名>
-8. 创建人脸目录:    mkdir -p public/uploads/faces
-
-====================================
-十、前端项目
-====================================
-前端为独立项目，不在此仓库中。通过 API 与后端通信。
-
-====================================
-十一、注意事项
-====================================
-1. .env 文件不提交 git，部署到新服务器需手动创建
-2. node_modules 不提交 git，需 npm install
-3. MongoDB 仅本地监听，外网不能直连
-4. PM2 应用名: kinematic-server
-
-====================================
-十二、2026-12-08 最近更新部署清单
+六、日志
 ====================================
 
-大屏端 (服务器 /app/jump/web):
-  index.html
-  main.dart.js
-  flutter_bootstrap.js
-  flutter_service_worker.js
-  assets/pose_estimation.js
-  assets/mocap_jump_counter.js
-  assets/mocap_panel.js
-  assets/face_debug_panel.js
-  assets/models/blaze_face_short_range.tflite
-  web/unity-content/index.html
-  web/unity-content/Build/webglx.loader.js
-  web/unity-content/Build/webglx.framework.js
-  web/unity-content/Build/webglx.data
-  web/unity-content/Build/webglx.wasm
+后端 PM2 日志:
+  /home/ubuntu/.pm2/logs/kinematic-server-out.log
+  /home/ubuntu/.pm2/logs/kinematic-server-error.log
 
-后端 (服务器 /app/jump/kinematic_server):
-  routes/auth/auth.js
-  更新后执行: pm2 restart kinematic-server
+主要标记:
+  [HTTP]        请求时间、服务端 requestId、客户端 IP、方法/URL/状态/耗时
+  [FACE_LOGIN]  人脸登录结果、similarity、阈值、最高匹配账号、耗时
+  [FACE_CLIENT] 大屏前端上报的终端状态（网络失败、超时、匹配失败、无人脸、成功等）
 
-说明:
-  - blaze_face_full_range.tflite 未使用, 不需要上传。
-  - flutter_bootstrap.js 当前服务器 hash 已与本地一致, 可跳过上传。
-  - 服务器已有 canvaskit / mediapipe / pose_landmarker 等旧资源时无需重传。
-  - webglx 是新 Unity 构建; 旧 webgl.* 可保留但不再被 index.html 引用。
-  - 更新后浏览器 Ctrl+F5 硬刷新; flutter_service_worker.js 用于避免旧缓存。
-  - 本清单对应 deploy_server_patch 中的同步文件。
+前端事件日志文件:
+  /app/jump/kinematic_server/logs/face-client-YYYY-MM-DD.jsonl
 
-====================================
-十三、2026-12-22 更新记录
-====================================
+人脸服务日志:
+  sudo journalctl -u face.service
+  [FACE_ACCESS]  Gunicorn 访问日志
+  [FACE_EXTRACT] 提取结果、requestId、客户端 IP、outcome、faceCount、detScore、
+                 embeddingLength、waitMs、inferMs、elapsedMs
+  [init]         模型初始化日志
 
-大屏端 (服务器 /app/jump/web):
-  index.html
-  assets/pose_estimation.js
-  assets/face_debug_panel.js
-  main.dart.js
-  说明:
-    - pose_estimation.js 增加人脸请求单飞、AbortController、5s/3s 超时、网络/超时丢弃、
-      前端事件上报 /api/face-log、请求号关联。
-    - face_debug_panel.js 区分无人脸、匹配失败、网络失败、提取/登录超时、服务器异常，
-      并补充 503 服务繁忙和重试上限提示。
-    - index.html 脚本版本参数:
-      face_debug_panel.js?v=20261222_face_fix
-      pose_estimation.js?v=20261222_face_fix
-      main.dart.js?v=20261222_command_factory
-    - pose_estimation.js 的 FACE_EXTRACT 改为同源 `/face-api/extract`。
-    - 更新后浏览器需 Ctrl+F5。
-
-Nginx (服务器 /etc/nginx/sites-available/jump):
-  新增 location ^~ /face-api/ -> proxy_pass http://127.0.0.1:9000/
-  开启 proxy_request_buffering on、client_max_body_size 10m、client_body_timeout 5s、
-  proxy_connect_timeout 3s、proxy_read_timeout 12s，避免慢连接占住 Gunicorn 线程。
-  更新后执行: sudo nginx -t && sudo systemctl reload nginx
-
-后端 (服务器 /app/jump/kinematic_server):
-  app.js
-  utils/faceUtils.js
-  routes/auth/auth.js
-  routes/api/faceLog.js
-  routes/api/recognition.js
-  说明:
-    - app.js 去重 body 解析中间件、JSON 错误处理、MongoDB/HTTP 超时。
-    - faceUtils.js 移除默认逐用户相似度日志（设置 FACE_DEBUG_SCORES=1 才输出），增加数值校验。
-    - auth.js 增加入参校验，全表扫描加 select/lean；faceLog.js 改为异步追加日志。
-    - recognition.js 过滤空特征并捕获单条比对异常。
-    - 更新后执行: pm2 restart kinematic-server
-
-人脸服务 (服务器 /app/jump/face_service):
-  app.py
-  /etc/systemd/system/face.service
-  说明:
-    - app.py 增加 [FACE_EXTRACT] 日志（requestId、IP、outcome、人脸数、detScore、embeddingLength、
-      waitMs、inferMs、耗时）。
-    - app.py 增加推理互斥锁/等锁超时（默认 4s，503 + error_code 5003）和请求体 10MB 限制。
-    - face.service 增加 Gunicorn [FACE_ACCESS] 访问日志并输出到 journald。
-    - 更新后执行:
-      sudo systemctl daemon-reload
-      sudo systemctl restart face.service
-
-日志查看:
+常用查看:
   grep -a '\[FACE_LOGIN\]' /home/ubuntu/.pm2/logs/kinematic-server-out.log | tail -30
   grep -a '\[HTTP\]' /home/ubuntu/.pm2/logs/kinematic-server-out.log | tail -50
   tail -30 /app/jump/kinematic_server/logs/face-client-$(TZ=Asia/Shanghai date +%F).jsonl
   sudo journalctl -u face.service --since '10 minutes ago' | grep -E 'FACE_EXTRACT|FACE_ACCESS'
 
-旧代码清理:
-  - 服务器 /home/ubuntu/backups 已删除，归档在本地:
-    deploy_server_baseline/legacy_20261222/server_old_code_20261222.tar.gz
-  - 服务器 /app/jump/wxapp-login-regist-masterweb/web/dist_backup_20261019_* 已删除。
-  - wxapp 根目录旧小程序源码/.venv/.vite/pages/images/utils 等已删除；
-    当前只保留生产网页运行目录 web/。
-  - 本地旧 pose、旧登录页源码、旧 relay 脚本已统一移到:
-    deploy_server_baseline/legacy_20261222/
-  - 路由与排障说明见: 方案/代码路由说明.md
+====================================
+七、人脸识别链路与错误码
+====================================
+
+大屏端：
+  举手 → /face-api/extract → /auth/login/face → 成功锁定
+  提取超时 5 秒，登录超时 3 秒；失败/超时丢弃本次请求，不排队、不自动补发。
+
+人脸服务 /extract 错误码：
+  1001  400 缺少图片参数
+  1002  400 图片/base64 无效
+  1003  200 未检测到人脸
+  1004  200 检测到人脸但未生成 embedding
+  1005  413 请求体超过 10MB
+  5003  503 推理互斥锁等待超时（服务繁忙）
+  9999  500 服务内部异常
+
+前端日志状态:
+  success / no_face / local_error / match_failed / network_error /
+  timeout_extract / timeout_login / server_error / bad_response / no_registered
+
+====================================
+八、注意事项
+====================================
+
+1. .env、node_modules、虚拟环境、模型文件、运行时上传/日志/数据不提交仓库。
+2. 大屏端更新后需同步判断是否需要新 ?v= 版本号和 Ctrl+F5。
+3. 后端修改后 pm2 restart kinematic-server；人脸服务修改后重启 face.service；Nginx 修改后先 nginx -t 再 reload。
+4. 服务器静态资源缓存较长，避免只刷新页面而命中旧 assets。
+5. 大屏端与登录注册页共用后端账号数据；人脸登录匹配结果以 /auth/login/face 返回的 userId/username 为准。
