@@ -1,6 +1,4 @@
 .dart_tool/
-build/
-**/build/
 .packages
 .pub-cache/
 node_modules/
