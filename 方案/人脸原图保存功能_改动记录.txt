@@ -1,0 +1,163 @@
+人脸原图保存功能 — 改动记录
+====================================
+创建日期: 2026-06-01
+
+目标：注册/登录时保存原始人脸照片，防止换模型后旧特征失效。
+
+====================================
+Step 1 — 模型加字段
+====================================
+文件: models/users/users.js
+位置: faceFeature 字段之后 (约第46行)
+
+Before:
+  faceFeature: {
+    type: [Number],
+    default: [],
+  },
+
+After:
+  faceFeature: {
+    type: [Number],
+    default: [],
+  },
+  faceImage: {
+    type: String,
+    default: null,
+  },
+
+====================================
+Step 2 — /auth/register 接收原图
+====================================
+文件: routes/auth/auth.js
+
+(2a) 解构 — 第12行
+Before: const { faceFeature, username, realname, password, phoneNumber, gender, avatar } = req.body;
+After:  const { faceFeature, faceImage, username, realname, password, phoneNumber, gender, avatar } = req.body;
+
+(2b) 创建新用户 — 第91-101行
+Before:
+      user = new User({
+        username, realname, password, phoneNumber,
+        gender: gender || 'other',
+        faceFeature,
+        avatar: avatar || '/avatar/default-avatar.png',
+        isGuest: false
+      });
+After:
+      let savedFaceImage = null;
+      if (faceImage) {
+        savedFaceImage = saveFaceImage(faceImage);
+      }
+      user = new User({
+        username, realname, password, phoneNumber,
+        gender: gender || 'other',
+        faceFeature,
+        faceImage: savedFaceImage,
+        avatar: avatar || '/avatar/default-avatar.png',
+        isGuest: false
+      });
+
+(2c) 升级游客 — 第71-78行, avatar 行后面加:
+      if (faceImage && !bestMatchUser.faceImage) {
+        bestMatchUser.faceImage = saveFaceImage(faceImage);
+      }
+
+====================================
+Step 3 — /auth/register2 接收原图
+====================================
+文件: routes/auth/auth.js
+
+(3a) 解构 — 第145行
+Before: const { faceFeature, studentId, username, realname, password, phoneNumber, gender, avatar } = req.body;
+After:  const { faceFeature, faceImage, studentId, username, realname, password, phoneNumber, gender, avatar } = req.body;
+
+(3b) 创建新用户 — 第228行 studentId 后面加:
+        faceImage: faceImage ? saveFaceImage(faceImage) : null,
+
+(3c) 升级游客 — 第207行 studentId 后面、isGuest 前插入:
+      if (faceImage && !bestMatchUser.faceImage) {
+        bestMatchUser.faceImage = saveFaceImage(faceImage);
+      }
+
+====================================
+Step 4 — /auth/login/face/clientside 大屏登录
+====================================
+文件: routes/auth/auth.js
+
+(4a) 解构 — 第309行
+Before: const { faceFeature } = req.body;
+After:  const { faceFeature, faceImage } = req.body;
+
+(4b) 匹配到用户后补图 — 第338-339行, linkedTo 逻辑前插入:
+      if (faceImage && !bestMatchUser.faceImage) {
+        bestMatchUser.faceImage = saveFaceImage(faceImage);
+        await bestMatchUser.save();
+      }
+
+(4c) 创建游客时 — 第366-369行, faceFeature 后面加:
+      faceImage: faceImage ? saveFaceImage(faceImage) : null,
+
+====================================
+Step 5 — 文件头部加 path/fs + saveFaceImage 函数
+====================================
+文件: routes/auth/auth.js 第1-6行
+
+Before:
+const express = require("express");
+const bcrypt = require("bcrypt");
+const User = require("../../models/users/users");
+const generateToken = require("../../utils/generateToken");
+const router = express.Router();
+const { compareFaceFeatures, SIMILARITY_THRESHOLD } = require('../../utils/faceUtils');
+
+After:
+const express = require("express");
+const bcrypt = require("bcrypt");
+const path = require("path");
+const fs = require("fs");
+const User = require("../../models/users/users");
+const generateToken = require("../../utils/generateToken");
+const router = express.Router();
+const { compareFaceFeatures, SIMILARITY_THRESHOLD } = require('../../utils/faceUtils');
+
+// 保存 base64 人脸图片到磁盘，返回可访问路径
+function saveFaceImage(base64Image) {
+  const matches = base64Image.match(/^data:image\/(\w+);base64,(.+)$/);
+  const ext = matches ? matches[1] : 'jpg';
+  const data = matches ? matches[2] : base64Image;
+  const buffer = Buffer.from(data, 'base64');
+  const fileName = `face_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+  const uploadDir = path.join(__dirname, '../../public/uploads/faces');
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(uploadDir, fileName), buffer);
+  return `/uploads/faces/${fileName}`;
+}
+
+====================================
+Step 6 — app.js 加静态路由
+====================================
+文件: app.js 第30行
+
+Before:
+app.use(express.static(path.join(__dirname, 'public')));
+
+After:
+app.use(express.static(path.join(__dirname, 'public')));
+app.use('/uploads', express.static(path.join(__dirname, 'public/uploads')));
+
+====================================
+部署前准备
+====================================
+mkdir -p /app/jump/kinematic_server/public/uploads/faces
+pm2 restart all
+
+====================================
+回退方法
+====================================
+如果出问题需要复原，将上述每个文件的 After 恢复为 Before 即可。
+即: models/users/users.js 删 faceImage 字段;
+    auth.js 删 saveFaceImage 函数、删所有 faceImage 相关代码、恢复头部 require;
+    app.js 删 /uploads 静态路由。
